@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Docker runtime data
+mosquitto/data
+mosquitto/log

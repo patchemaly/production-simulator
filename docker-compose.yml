@@ -1,0 +1,37 @@
+version: '3.8'
+
+services:
+  # Production Line Simulator Web App
+  production-simulator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: production-simulator
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+    networks:
+      - production-network
+
+  # MQTT Broker (Mosquitto)
+  mqtt-broker:
+    image: eclipse-mosquitto:2
+    container_name: mqtt-broker
+    ports:
+      - "1883:1883"    # MQTT
+      - "9001:9001"    # WebSockets
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+      - ./mosquitto/data:/mosquitto/data
+      - ./mosquitto/log:/mosquitto/log
+    restart: unless-stopped
+    networks:
+      - production-network
+
+networks:
+  production-network:
+    driver: bridge
+
+volumes:
+  mosquitto-data:
+  mosquitto-log:
