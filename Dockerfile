@@ -11,8 +11,12 @@ COPY package*.json ./
 # Install dependencies
 RUN npm ci
 
-# Copy source code
-COPY . .
+# Copy source code and configuration files
+COPY tsconfig*.json ./
+COPY vite.config.ts ./
+COPY index.html ./
+COPY public ./public
+COPY src ./src
 
 # Build the application
 RUN npm run build

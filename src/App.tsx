@@ -646,8 +646,6 @@ function ProductionSimulator() {
               setCurrentView(config.ui.currentView || 'simulator');
               setSelectedTopic(config.ui.selectedTopic || null);
             }
-            
-            console.log('Configuration loaded from localStorage');
           }
         }
       } catch (error) {
@@ -659,12 +657,72 @@ function ProductionSimulator() {
   }, []); // Run only once on mount
 
   // Configuration persistence - Save to localStorage (debounced)
+  const saveTimeoutRef = useRef<number | null>(null);
+  const lastSavedConfigRef = useRef<string>('');
+  const isSavingRef = useRef(false);
+  const pendingConfigRef = useRef<string>('');
+  
   useEffect(() => {
-    const saveConfig = () => {
+    // Create a snapshot of ONLY configuration data (exclude runtime metrics)
+    const configSnapshot = JSON.stringify(lines.map(l => ({
+      id: l.id,
+      name: l.name,
+      isExpanded: l.isExpanded,
+      speed: l.speed,
+      defectInterval: l.defectInterval,
+      publishToBroker: l.publishToBroker,
+      enterprise: l.enterprise,
+      site: l.site,
+      area: l.area,
+      line: l.line,
+      cell: l.cell
+    })));
+    
+    // Skip if configuration hasn't actually changed (ignore runtime metrics)
+    if (configSnapshot === lastSavedConfigRef.current) {
+      return;
+    }
+    
+    // If there's already a pending save with the same config, don't schedule another
+    if (saveTimeoutRef.current !== null && pendingConfigRef.current === configSnapshot) {
+      return;
+    }
+    
+    // Only clear if we have a different config to save
+    if (saveTimeoutRef.current !== null) {
+      clearTimeout(saveTimeoutRef.current);
+    }
+    
+    // Store what we're about to save
+    pendingConfigRef.current = configSnapshot;
+    
+    // Capture current state for the timeout callback
+    const currentLines = lines;
+    const currentNextId = nextId;
+    const currentMqttEnabled = mqttEnabled;
+    const currentMqttBroker = mqttBroker;
+    const currentMqttPort = mqttPort;
+    const currentTheme = theme;
+    const currentIsa95Enterprise = isa95Enterprise;
+    const currentIsa95Site = isa95Site;
+    const currentIsa95Area = isa95Area;
+    const currentIsa95Line = isa95Line;
+    const currentBottomPaneHeight = bottomPaneHeight;
+    const currentUnsPaneWidth = unsPaneWidth;
+    const savedCurrentView = currentView;
+    // Don't save selectedTopic - it's not critical and can contribute to size issues
+    
+    // Set a new timeout
+    const timeoutId = window.setTimeout(() => {
+      if (isSavingRef.current) {
+        return;
+      }
+      
+      isSavingRef.current = true;
       try {
         const config = {
           version: 1,
-          lines: lines.map(line => ({
+          lines: currentLines.map(line => ({
             id: line.id,
             name: line.name,
             isExpanded: line.isExpanded,
@@ -677,39 +735,63 @@ function ProductionSimulator() {
             line: line.line,
             cell: line.cell
           })),
-          nextId,
+          nextId: currentNextId,
           mqtt: {
-            enabled: mqttEnabled,
-            broker: mqttBroker,
-            port: mqttPort
+            enabled: currentMqttEnabled,
+            broker: currentMqttBroker,
+            port: currentMqttPort
           },
-          theme,
+          theme: currentTheme,
           isa95Filter: {
-            enterprise: isa95Enterprise,
-            site: isa95Site,
-            area: isa95Area,
-            line: isa95Line
+            enterprise: currentIsa95Enterprise,
+            site: currentIsa95Site,
+            area: currentIsa95Area,
+            line: currentIsa95Line
           },
           ui: {
-            bottomPaneHeight,
-            unsPaneWidth,
-            currentView,
-            selectedTopic
+            bottomPaneHeight: currentBottomPaneHeight,
+            unsPaneWidth: currentUnsPaneWidth,
+            currentView: savedCurrentView
+            // selectedTopic intentionally not saved
           }
         };
         
-        localStorage.setItem('production-simulator-config', JSON.stringify(config));
+        const configString = JSON.stringify(config);
+        
+        try {
+          localStorage.setItem('production-simulator-config', configString);
+          lastSavedConfigRef.current = pendingConfigRef.current;
+        } catch (storageError: any) {
+          // If quota exceeded, try clearing and retry once
+          if (storageError.name === 'QuotaExceededError' || storageError.message?.includes('quota')) {
+            console.warn('⚠️ localStorage quota exceeded, clearing and retrying...');
+            try {
+              localStorage.clear();
+              localStorage.setItem('production-simulator-config', configString);
+              lastSavedConfigRef.current = pendingConfigRef.current;
+              console.log('✅ Configuration saved after clearing localStorage');
+            } catch (retryError) {
+              console.error('❌ Auto-save failed:', retryError);
+              alert('Unable to auto-save. Please use Export Config to save manually.');
+            }
+          } else {
+            console.error('❌ Auto-save failed:', storageError);
+          }
+        }
+        
+        saveTimeoutRef.current = null;
+        pendingConfigRef.current = '';
+        isSavingRef.current = false;
       } catch (error) {
-        console.error('Failed to save configuration:', error);
+        console.error('❌ Failed to save configuration:', error);
+        isSavingRef.current = false;
       }
-    };
+    }, 1000);
     
-    // Debounce the save by 1 second
-    const timeoutId = setTimeout(saveConfig, 1000);
-    return () => clearTimeout(timeoutId);
+    saveTimeoutRef.current = timeoutId;
   }, [lines, nextId, mqttEnabled, mqttBroker, mqttPort, theme, 
       isa95Enterprise, isa95Site, isa95Area, isa95Line, 
-      bottomPaneHeight, unsPaneWidth, currentView, selectedTopic]);
+      bottomPaneHeight, unsPaneWidth, currentView]);
 
   // Handle vertical pane resize (between top and bottom sections)
   const handleMouseDown = () => {
@@ -813,6 +895,57 @@ function ProductionSimulator() {
     setLines([...lines, newLine]);
     setNextId(nextId + 1);
   }, [lines, nextId]);
+  
+  // Add a cell with pre-filled ISA-95 hierarchy
+  const addCell = useCallback((enterprise: string, site: string, area: string, line: string) => {
+    setLines((prevLines) => {
+      const currentNextId = prevLines.length > 0 
+        ? Math.max(...prevLines.map(l => l.id)) + 1 
+        : 1;
+      
+      // Find the highest cell number for this specific Line group
+      const cellsInThisLine = prevLines.filter(l => 
+        l.enterprise === enterprise && 
+        l.site === site && 
+        l.area === area && 
+        l.line === line
+      );
+      
+      // Extract cell numbers from existing cells (e.g., "Cell1" -> 1, "Cell2" -> 2)
+      const cellNumbers = cellsInThisLine
+        .map(l => {
+          const match = l.cell?.match(/^Cell(\d+)$/i);
+          return match ? parseInt(match[1], 10) : 0;
+        })
+        .filter(n => n > 0);
+      
+      const nextCellNumber = cellNumbers.length > 0 
+        ? Math.max(...cellNumbers) + 1 
+        : 1;
+      
+      const newLine: ProductionLineData = {
+        id: currentNextId,
+        name: `Cell ${currentNextId}`,
+        isExpanded: true,
+        outfeed: 0,
+        runSignal: false,
+        alarmID: 0,
+        defects: 0,
+        speed: 100,
+        defectInterval: 5,
+        publishToBroker: false,
+        enterprise: enterprise || '',
+        site: site || '',
+        area: area || '',
+        line: line || '',
+        cell: `Cell${nextCellNumber}` // Auto-generate cell name
+      };
+      
+      return [...prevLines, newLine];
+    });
+    
+    setNextId((prev) => prev + 1);
+  }, []);
   
   // Export configuration to JSON file
   const exportConfiguration = useCallback(() => {
@@ -1203,23 +1336,10 @@ function ProductionSimulator() {
             lines: []
           });
         }
-        currentLevel = currentLevel.get(lineKey)!.children;
-      }
-      
-      // Cell level (leaf - actual card)
-      if (line.cell?.trim()) {
-        const cellKey = line.cell;
-        currentPath = `${currentPath}/${cellKey}`;
-        if (!currentLevel.has(cellKey)) {
-          currentLevel.set(cellKey, {
-            name: cellKey,
-            path: currentPath,
-            level: 'cell',
-            children: new Map(),
-            lines: []
-          });
-        }
-        currentLevel.get(cellKey)!.lines.push(line);
+        
+        // Add all cards to the Line level, regardless of cell value
+        // This keeps all cells within a line grouped together in one grid
+        currentLevel.get(lineKey)!.lines.push(line);
       }
     });
     
@@ -1256,11 +1376,11 @@ function ProductionSimulator() {
         elements.push(
           <div key={node.path} className="isa95-group-pane">
             {/* Group header */}
-            <div 
-              className="isa95-pane-header"
-              onClick={() => toggleGroup(node.path)}
-            >
-              <div className="pane-header-content">
+            <div className="isa95-pane-header">
+              <div 
+                className="pane-header-content"
+                onClick={() => toggleGroup(node.path)}
+              >
                 {hasChildren || hasLines ? (
                   isExpanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />
                 ) : null}
@@ -1273,10 +1393,31 @@ function ProductionSimulator() {
             {/* Nested content */}
             {isExpanded && (hasChildren || hasLines) && (
               <div className="isa95-pane-content">
+                {/* Add Cell button - only show on Line level inside content */}
+                {node.level === 'line' && (
+                  <button
+                    className="button button-blue"
+                    onClick={() => {
+                      // Extract hierarchy from the path
+                      const pathParts = node.path.split('/');
+                      const enterprise = pathParts[0] || '';
+                      const site = pathParts[1] || '';
+                      const area = pathParts[2] || '';
+                      const line = pathParts[3] || '';
+                      console.log('Add Cell button clicked!', { enterprise, site, area, line, path: node.path, pathParts });
+                      addCell(enterprise, site, area, line);
+                    }}
+                    title="Add Cell to this Line"
+                  >
+                    <Plus className="w-5 h-5" />
+                    Add Cell
+                  </button>
+                )}
+                
                 {/* Render cards if this level has them (e.g., unconfigured) */}
                 {hasLines && (
                   <div className="isa95-cards-grid">
-                    {node.lines.map((line: ProductionLineData) => (
+                    {[...node.lines].sort((a: ProductionLineData, b: ProductionLineData) => a.id - b.id).map((line: ProductionLineData) => (
                       <ProductionLine
                         key={line.id}
                         lineData={line}
@@ -1298,7 +1439,7 @@ function ProductionSimulator() {
         if (hasLines) {
           elements.push(
             <div key={node.path} className="isa95-cards-grid">
-              {node.lines.map((line: ProductionLineData) => (
+              {[...node.lines].sort((a: ProductionLineData, b: ProductionLineData) => a.id - b.id).map((line: ProductionLineData) => (
                 <ProductionLine
                   key={line.id}
                   lineData={line}
@@ -1314,7 +1455,7 @@ function ProductionSimulator() {
     });
     
     return elements;
-  }, [expandedGroups, toggleLine, updateLine, deleteLine]); // Include all dependencies
+  }, [expandedGroups, toggleLine, updateLine, deleteLine, addCell]); // Include all dependencies
   
   // Memoize the rendered hierarchy - only recalculate when hierarchy or expandedGroups change
   const renderedHierarchy = useMemo(() => {
