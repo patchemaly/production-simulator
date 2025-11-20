@@ -28,6 +28,42 @@ services:
     networks:
       - production-network
 
+  # PostgreSQL Database for Odoo
+  postgres:
+    image: postgres:15
+    container_name: odoo-postgres
+    environment:
+      - POSTGRES_DB=postgres
+      - POSTGRES_USER=odoo
+      - POSTGRES_PASSWORD=odoo
+    volumes:
+      - odoo-db-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - production-network
+
+  # Odoo ERP with CORS/Proxy Mode Enabled
+  odoo:
+    image: odoo:17.0
+    container_name: odoo-erp
+    depends_on:
+      - postgres
+    ports:
+      - "8069:8069"
+    environment:
+      - HOST=postgres
+      - USER=odoo
+      - PASSWORD=odoo
+    # Enable proxy mode for CORS support
+    command: ["--proxy-mode", "--db-filter=.*"]
+    volumes:
+      - odoo-web-data:/var/lib/odoo
+      - ./odoo-config:/etc/odoo
+      - ./odoo-addons:/mnt/extra-addons
+    restart: unless-stopped
+    networks:
+      - production-network
+
 networks:
   production-network:
     driver: bridge
@@ -35,3 +71,5 @@ networks:
 volumes:
   mosquitto-data:
   mosquitto-log:
+  odoo-db-data:
+  odoo-web-data:

@@ -41,7 +41,6 @@ export function UNSClient({ mqttBroker, mqttPort, mqttEnabled, topicMessages, se
         
         // Auto-subscribe to all topics
         mqttInterop.subscribe(subscriptionTopic, (topic, message) => {
-          console.log('UNS Client received message:', topic, message);
           const newMessage: MqttMessage = {
             id: `${Date.now()}-${Math.random()}`,
             topic,

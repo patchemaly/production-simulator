@@ -16,11 +16,13 @@ export interface MqttInterop {
   subscribe: (topic: string, callback: (topic: string, message: string) => void) => void;
   isConnected: () => boolean;
   getClient: () => MqttClient | null;
+  setLogging: (enabled: boolean) => void;
 }
 
 let mqttClient: MqttClient | null = null;
 let subscriptionCallbacks: Map<string, (topic: string, message: string) => void> = new Map();
 let globalMessageCallback: ((topic: string, message: string) => void) | null = null;
+let loggingEnabled: boolean = false;
 
 export const mqttInterop: MqttInterop = {
   connect: (config, onStatus) => {
@@ -61,7 +63,6 @@ export const mqttInterop: MqttInterop = {
       });
 
       mqttClient.on('connect', () => {
-        console.log('MQTT connected to', brokerUrl);
         onStatus('connected');
       });
 
@@ -71,18 +72,20 @@ export const mqttInterop: MqttInterop = {
       });
 
       mqttClient.on('offline', () => {
-        console.log('MQTT offline');
         onStatus('disconnected');
       });
 
       mqttClient.on('reconnect', () => {
-        console.log('MQTT reconnecting...');
         onStatus('connecting');
       });
 
       mqttClient.on('message', (topic, payload) => {
         const message = payload.toString();
-        console.log('MQTT message received:', topic, message);
+        
+        // Log if logging is enabled
+        if (loggingEnabled) {
+          console.log('MQTT message received:', topic, message);
+        }
         
         // Call global callback if exists (for wildcard subscriptions)
         if (globalMessageCallback) {
@@ -135,7 +138,6 @@ export const mqttInterop: MqttInterop = {
           } else {
             subscriptionCallbacks.set(topic, callback);
           }
-          console.log('Subscribed to MQTT topic:', topic);
         }
       });
     } else {
@@ -149,5 +151,9 @@ export const mqttInterop: MqttInterop = {
 
   getClient: () => {
     return mqttClient;
+  },
+
+  setLogging: (enabled: boolean) => {
+    loggingEnabled = enabled;
   },
 };
